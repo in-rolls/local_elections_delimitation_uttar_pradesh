@@ -18,11 +18,11 @@ import pandas as pd
 import pdfplumber
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-LOCAL_ELECTIONS_SRC = REPO_ROOT.parent / "local_elections" / "src"
-if LOCAL_ELECTIONS_SRC.exists() and str(LOCAL_ELECTIONS_SRC) not in sys.path:
-    sys.path.insert(0, str(LOCAL_ELECTIONS_SRC))
+LEGACY_DEV_SRC = REPO_ROOT.parent / "legacy_devanagari" / "src"
+if LEGACY_DEV_SRC.exists() and str(LEGACY_DEV_SRC) not in sys.path:
+    sys.path.insert(0, str(LEGACY_DEV_SRC))
 
-from local_elections.common import krutidev  # noqa: E402
+from legacy_devanagari import krutidev_to_unicode  # noqa: E402
 
 RAW_DIR = REPO_ROOT / "data" / "raw" / "gazettes"
 OUT_DIR = REPO_ROOT / "data" / "release"
@@ -51,7 +51,7 @@ def decode_krutidev(text: str) -> str:
         return ""
     # Collapse spurious space inside matras introduced by PDF glyph kerning.
     cleaned = re.sub(r"([a-zA-Z])\s+([ksShqw`a])", r"\1\2", str(text))
-    return " ".join(krutidev.to_unicode(cleaned).split())
+    return " ".join(krutidev_to_unicode(cleaned).split())
 
 
 def extract_district_from_manifest(manifest_path: Path) -> dict[str, str]:
