@@ -3,12 +3,14 @@
 Extraordinary Gazette PDFs (Directorate of Panchayati Raj, 2020-2025).
 
 The UP Gazette PDFs embed crisp vector tables in legacy Kruti Dev 010 font.
-Decoding Kruti Dev 010 to Unicode Devanagari yields exact digital extraction
+Uses the canonical, tested `local_elections.common.krutidev.to_unicode`
+converter from sibling `in-rolls/local_elections` for exact digital extraction
 with zero OCR across all 44 downloaded district/block reorganization Gazettes.
 """
 
 import os
 import re
+import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
@@ -16,6 +18,12 @@ import pandas as pd
 import pdfplumber
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+LOCAL_ELECTIONS_SRC = REPO_ROOT.parent / "local_elections" / "src"
+if LOCAL_ELECTIONS_SRC.exists() and str(LOCAL_ELECTIONS_SRC) not in sys.path:
+    sys.path.insert(0, str(LOCAL_ELECTIONS_SRC))
+
+from local_elections.common import krutidev  # noqa: E402
+
 RAW_DIR = REPO_ROOT / "data" / "raw" / "gazettes"
 OUT_DIR = REPO_ROOT / "data" / "release"
 OUT_CSV = OUT_DIR / "up_gp_delimitation.csv"
@@ -37,284 +45,13 @@ FIELDNAMES = [
     "is_urbanized_note",
 ]
 
-# Standard Rajbhasha / CDAC Kruti Dev 010 -> Unicode Devanagari mapping.
-# Hand-rolled only because no maintained offline PyPI library exists (checked
-# pypi.org: unicodekruti 0.1.0 only wraps an external website).
-_KD_ONE = [
-    ("ñ", "॰"),
-    ("Q+Z", "QZ+"),
-    ("sas", "sa"),
-    ("aa", "a"),
-    (")Z", "र्द्ध"),
-    ("ZZ", "Z"),
-    ("‘", '"'),
-    ("’", '"'),
-    ("“", "'"),
-    ("”", "'"),
-    ("å", "०"),
-    ("ƒ", "१"),
-    ("„", "२"),
-    ("…", "३"),
-    ("†", "४"),
-    ("‡", "५"),
-    ("ˆ", "६"),
-    ("‰", "७"),
-    ("Š", "८"),
-    ("‹", "९"),
-    ("¶+", "फ़्"),
-    ("d+", "क़"),
-    ("[+k", "ख़"),
-    ("[+", "ख़्"),
-    ("x+", "ग़"),
-    ("T+", "ज़्"),
-    ("t+", "ज़"),
-    ("M+", "ड़"),
-    ("<+", "ढ़"),
-    ("Q+", "फ़"),
-    (";+", "य़"),
-    ("j+", "ऱ"),
-    ("u+", "ऩ"),
-    ("Ùk", "त्त"),
-    ("Ù", "त्त्"),
-    ("ä", "क्त"),
-    ("–", "दृ"),
-    ("—", "कृ"),
-    ("é", "न्न"),
-    ("™", "न्न्"),
-    ("=kk", "=k"),
-    ("f=k", "f="),
-    ("à", "ह्न"),
-    ("á", "ह्य"),
-    ("â", "हृ"),
-    ("ã", "ह्म"),
-    ("ºz", "ह्र"),
-    ("º", "ह्"),
-    ("í", "द्द"),
-    ("{k", "क्ष"),
-    ("{", "क्ष्"),
-    ("=", "त्र"),
-    ("«", "त्र्"),
-    ("Nî", "छ्य"),
-    ("Vî", "ट्य"),
-    ("Bî", "ठ्य"),
-    ("Mî", "ड्य"),
-    ("<î", "ढ्य"),
-    ("|", "द्य"),
-    ("K", "ज्ञ"),
-    ("}", "द्व"),
-    ("J", "श्र"),
-    ("Vª", "ट्र"),
-    ("Mª", "ड्र"),
-    ("<ªª", "ढ्र"),
-    ("Nª", "छ्र"),
-    ("Ø", "क्र"),
-    ("Ý", "फ्र"),
-    ("nzZ", "र्द्र"),
-    ("æ", "द्र"),
-    ("ç", "प्र"),
-    ("Á", "प्र"),
-    ("xz", "ग्र"),
-    ("#", "रु"),
-    (":", "रू"),
-    ("v‚", "ऑ"),
-    ("vks", "ओ"),
-    ("vkS", "औ"),
-    ("vk", "आ"),
-    ("v", "अ"),
-    ("b±", "ईं"),
-    ("Ã", "ई"),
-    ("bZ", "ई"),
-    ("b", "इ"),
-    ("m", "उ"),
-    ("Å", "ऊ"),
-    (",s", "ऐ"),
-    (",", "ए"),
-    ("_", "ऋ"),
-    ("ô", "क्क"),
-    ("d", "क"),
-    ("Dk", "क"),
-    ("D", "क्"),
-    ("£", "र्f"),
-    ("[k", "ख"),
-    ("[", "ख्"),
-    ("x", "ग"),
-    ("Xk", "ग"),
-    ("X", "ग्"),
-    ("Ä", "घ"),
-    ("?k", "घ"),
-    ("?", "घ्"),
-    ("³", "ङ"),
-    ("p", "च"),
-    ("Pk", "च"),
-    ("P", "च्"),
-    ("N", "छ"),
-    ("t", "ज"),
-    ("Tk", "ज"),
-    ("T", "ज्"),
-    (">", "झ"),
-    ("÷", "झ्"),
-    ("¥", "ञ"),
-    ("ê", "ट्ट"),
-    ("ë", "ट्ठ"),
-    ("V", "ट"),
-    ("B", "ठ"),
-    ("ì", "ड्ड"),
-    ("ï", "ड्ढ"),
-    ("M+", "ड़"),
-    ("<+", "ढ़"),
-    ("M", "ड"),
-    ("<", "ढ"),
-    (".k", "ण"),
-    (".", "ण्"),
-    ("r", "त"),
-    ("Rk", "त"),
-    ("R", "त्"),
-    ("Fk", "थ"),
-    ("F", "थ्"),
-    (")", "द्ध"),
-    ("n", "द"),
-    ("/k", "ध"),
-    ("èk", "ध"),
-    ("/", "ध्"),
-    ("Ë", "ध्"),
-    ("è", "ध्"),
-    ("u", "न"),
-    ("Uk", "न"),
-    ("U", "न्"),
-    ("i", "प"),
-    ("Ik", "प"),
-    ("I", "प्"),
-    ("Q", "फ"),
-    ("¶", "फ्"),
-    ("c", "ब"),
-    ("Ck", "ब"),
-    ("C", "ब्"),
-    ("Hk", "भ"),
-    ("H", "भ्"),
-    ("e", "म"),
-    ("Ek", "म"),
-    ("E", "म्"),
-    (";", "य"),
-    ("¸", "य्"),
-    ("j", "र"),
-    ("y", "ल"),
-    ("Yk", "ल"),
-    ("Y", "ल्"),
-    ("G", "ळ"),
-    ("o", "व"),
-    ("Ok", "व"),
-    ("O", "व्"),
-    ("'k", "श"),
-    ("'", "श्"),
-    ('"k', "ष"),
-    ('"', "ष्"),
-    ("l", "स"),
-    ("Lk", "स"),
-    ("L", "स्"),
-    ("g", "ह"),
-    ("È", "ीं"),
-    ("z", "्र"),
-    ("Ì", "द्द"),
-    ("Í", "ट्ट"),
-    ("Î", "ट्ठ"),
-    ("Ï", "ड्ड"),
-    ("Ñ", "कृ"),
-    ("Ò", "भ"),
-    ("Ó", "्य"),
-    ("Ô", "ड्ढ"),
-    ("Ö", "झ्"),
-    ("Ø", "क्र"),
-    ("Ù", "त्त्"),
-    ("Ük", "श"),
-    ("Ü", "श्"),
-    ("‚", "ॉ"),
-    ("¨", "ो"),
-    ("ks", "ो"),
-    ("©", "ौ"),
-    ("kS", "ौ"),
-    ("k", "ा"),
-    ("h", "ी"),
-    ("q", "ु"),
-    ("w", "ू"),
-    ("`", "ृ"),
-    ("s", "े"),
-    ("¢", "े"),
-    ("S", "ै"),
-    ("a", "ं"),
-    ("¡", "ँ"),
-    ("¨", "ो"),
-    ("©", "ौ"),
-    ("W", "ॅ"),
-    ("•", "·"),
-    ("·", "·"),
-    ("∙", "·"),
-    ("·", "·"),
-    ("~j", "्र"),
-    ("~", "्"),
-    ("\\", "?"),
-    ("+", "़"),
-    ("^", "‘"),
-    ("*", "’"),
-    ("Þ", "“"),
-    ("ß", "”"),
-    ("(", ";"),
-    ("¼", "("),
-    ("½", ")"),
-    ("¿", "{"),
-    ("À", "}"),
-    ("¾", "="),
-    ("A", "।"),
-    ("-", "."),
-    ("&", "-"),
-    ("Œ", "œ"),
-    ("]", ","),
-    ("@", "/"),
-    (" ", " "),
-]
 
-_MATRAS = set("ािीुूृेैोौ्ंँः")
-
-
-def krutidev_to_unicode(text: str) -> str:
+def decode_krutidev(text: str) -> str:
     if not text:
         return ""
-    s = str(text)
-    # Collapse spurious space inside matras introduced by PDF glyph spacing.
-    s = re.sub(r"([a-zA-Z])\s+([ksShqw`a])", r"\1\2", s)
-    for old, new in _KD_ONE:
-        if old in s:
-            s = s.replace(old, new)
-
-    # Fix 'f' (ि chhoti i-matra) which precedes its consonant in Kruti Dev.
-    chars = list(s)
-    i = 0
-    while i < len(chars):
-        if chars[i] == "f" and i + 1 < len(chars):
-            # Advance past consonant cluster (C + ् + C ...).
-            j = i + 1
-            while j + 2 < len(chars) and chars[j + 1] == "्":
-                j += 2
-            chars.pop(i)
-            chars.insert(j, "ि")
-            i = j + 1
-        else:
-            i += 1
-    s = "".join(chars)
-
-    # Fix 'Z' (रेफ र्) which follows its consonant+matra in Kruti Dev.
-    while "Z" in s:
-        idx = s.index("Z")
-        j = idx - 1
-        while j >= 0 and s[j] in _MATRAS:
-            j -= 1
-        while j - 2 >= 0 and s[j - 1] == "्":
-            j -= 2
-        j = max(0, j)
-        s = s[:j] + "र्" + s[j:idx] + s[idx + 1 :]
-
-    # Fix misplaced '्' + 'ा' -> remove halant (e.g., क् + ा -> क).
-    s = s.replace("्ा", "")
-    return " ".join(s.split())
+    # Collapse spurious space inside matras introduced by PDF glyph kerning.
+    cleaned = re.sub(r"([a-zA-Z])\s+([ksShqw`a])", r"\1\2", str(text))
+    return " ".join(krutidev.to_unicode(cleaned).split())
 
 
 def extract_district_from_manifest(manifest_path: Path) -> dict[str, str]:
@@ -324,12 +61,10 @@ def extract_district_from_manifest(manifest_path: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     for r in m.itertuples(index=False):
         desc = str(getattr(r, "description", "") or "")
-        # Try parenthetical district in Notification Number: 4/761-2020-4/93(मैनपुरी)-2014
         pm = re.search(r"\(([^()]{2,30})\)\s*[-/]?\s*20\d{2}", desc)
         if pm:
             out[str(r.pdf_filename)] = pm.group(1).strip()
             continue
-        # Or "Subject: <DIST> के विकास खण्ड"
         sm = re.search(r"Subject:\s*([^\n]+?)\s+के\s+विकास\s+खण्ड", desc)
         if sm:
             out[str(r.pdf_filename)] = sm.group(1).strip()
@@ -341,9 +76,7 @@ def is_header_row(row: list[str]) -> bool:
     if re.search(r"iwoZ dh fLFkfr|la'kksf/kr fLFkfr|fodkl|xzke iapk;r dk", joined):
         return True
     stripped = [re.sub(r"\s+", "", c or "") for c in row]
-    if stripped[:4] == ["1", "2", "3", "4"]:
-        return True
-    return False
+    return stripped[:4] == ["1", "2", "3", "4"]
 
 
 def parse_pdf(pdf_path: Path, dist_hi: str) -> list[dict]:
@@ -362,19 +95,18 @@ def parse_pdf(pdf_path: Path, dist_hi: str) -> list[dict]:
                     row = [(c or "").strip() for c in raw_row]
                     if is_header_row(row):
                         continue
-                    # Pad to 8 columns if a merged urbanization cell reduced columns to 7.
                     while len(row) < 8:
                         row.append("")
                     c1, c2, c3, c4, c5, c6, c7, c8 = row[:8]
                     if not any((c2, c3, c4, c6, c7, c8)):
                         continue
-                    old_blk = krutidev_to_unicode(c2) if c2 else cur_old_blk
-                    new_blk = krutidev_to_unicode(c6) if c6 else cur_new_blk
+                    old_blk = decode_krutidev(c2) if c2 else cur_old_blk
+                    new_blk = decode_krutidev(c6) if c6 else cur_new_blk
                     if c2:
                         cur_old_blk = old_blk
                     if c6:
                         cur_new_blk = new_blk
-                    new_gp = krutidev_to_unicode(c7)
+                    new_gp = decode_krutidev(c7)
                     is_urb = any(
                         k in new_gp for k in ("नगर पंचायत", "नगर पालिका", "नगर निगम", "सम्मिलित")
                     )
@@ -386,12 +118,12 @@ def parse_pdf(pdf_path: Path, dist_hi: str) -> list[dict]:
                             "district_hi": dist_hi,
                             "old_sl_no": re.sub(r"[^0-9]", "", c1),
                             "old_block_hi": old_blk,
-                            "old_gp_name_hi": krutidev_to_unicode(c3),
-                            "old_villages_hi": krutidev_to_unicode(c4),
+                            "old_gp_name_hi": decode_krutidev(c3),
+                            "old_villages_hi": decode_krutidev(c4),
                             "new_sl_no": re.sub(r"[^0-9]", "", c5),
                             "new_block_hi": new_blk,
                             "new_gp_name_hi": new_gp,
-                            "new_villages_hi": krutidev_to_unicode(c8),
+                            "new_villages_hi": decode_krutidev(c8),
                             "is_urbanized_note": is_urb,
                         }
                     )
@@ -445,7 +177,7 @@ def main() -> None:
                     "is_urbanized_note",
                 ]
             ]
-            .head(10)
+            .head(8)
             .to_string(index=False)
         )
 
