@@ -40,7 +40,7 @@ def discover_items() -> list[dict]:
         if isinstance(desc, list):
             desc = " ".join(desc)
         low = desc.lower()
-        # Keep GP reorganization / amended status notifications; drop generic service rules.
+        # Exclude generic service rules.
         if any(
             k in low
             for k in (
@@ -66,9 +66,17 @@ def discover_items() -> list[dict]:
 def download_one(item: dict) -> dict:
     ident = item["identifier"]
     meta = fetch_json(f"https://archive.org/metadata/{ident}/files")
-    pdfs = [f["name"] for f in meta.get("result", []) if f["name"].lower().endswith(".pdf")]
+    pdfs = [
+        f["name"] for f in meta.get("result", []) if f["name"].lower().endswith(".pdf")
+    ]
     if not pdfs:
-        return {**item, "pdf_filename": "", "pdf_url": "", "bytes": 0, "status": "no_pdf"}
+        return {
+            **item,
+            "pdf_filename": "",
+            "pdf_url": "",
+            "bytes": 0,
+            "status": "no_pdf",
+        }
     pdf_name = pdfs[0]
     local_name = f"{ident}.pdf"
     dest = RAW_DIR / local_name
@@ -89,7 +97,9 @@ def download_one(item: dict) -> dict:
 def main() -> None:
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     items = discover_items()
-    print(f"Discovered {len(items)} UP Gram Panchayat reorganization Gazettes", flush=True)
+    print(
+        f"Discovered {len(items)} UP Gram Panchayat reorganization Gazettes", flush=True
+    )
 
     rows: list[dict] = []
     with ThreadPoolExecutor(max_workers=6) as ex:
@@ -100,7 +110,8 @@ def main() -> None:
             if i % 15 == 0 or i == len(items):
                 kb = res["bytes"] // 1024
                 print(
-                    f"  [{i}/{len(items)}] {res['date']} {res['identifier']} ({kb} KB)", flush=True
+                    f"  [{i}/{len(items)}] {res['date']} {res['identifier']} ({kb} KB)",
+                    flush=True,
                 )
 
     rows.sort(key=lambda x: (x["date"], x["identifier"]))
@@ -120,7 +131,10 @@ def main() -> None:
         w.writerows(rows)
     ok = sum(1 for r in rows if r["status"] == "ok")
     tot_mb = sum(r["bytes"] for r in rows) / 1e6
-    print(f"\nDownloaded {ok}/{len(rows)} PDFs ({tot_mb:.1f} MB) -> {MANIFEST_CSV}", flush=True)
+    print(
+        f"\nDownloaded {ok}/{len(rows)} PDFs ({tot_mb:.1f} MB) -> {MANIFEST_CSV}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":
