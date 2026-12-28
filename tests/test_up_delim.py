@@ -16,3 +16,30 @@ def test_up_delimitation_invariants() -> None:
     assert df["district_hi"].replace("", pd.NA).nunique() >= 25
     assert (df["old_gp_name_hi"].fillna("").str.strip() != "").sum() >= 400
     assert df["is_urbanized_note"].sum() >= 10
+
+
+def test_printed_columns_and_wrapped_notes():
+    rows = pd.read_parquet(PARQUET_PATH)
+    assert not rows.new_block_hi.str.fullmatch(r"[0-9]+").any()
+    hathras = rows[rows.source_pdf.str.endswith("415338.pdf") & (rows.page == 2)]
+    third = hathras[hathras.old_sl_no == "3"].iloc[0]
+    assert third.old_block_hi == third.new_block_hi == "हाथरस"
+    assert third.old_villages_hi.endswith(third.old_gp_name_hi)
+    assert third.new_sl_no == "1"
+    lucknow = rows[rows.source_pdf.str.endswith("5541098.pdf") & (rows.page == 2)]
+    assert lucknow.is_urbanized_note.sum() >= 9
+    fourth = lucknow[lucknow.old_sl_no == "4"].iloc[0]
+    assert fourth.is_urbanized_note
+    assert "नगर निगम" in fourth.new_gp_name_hi
+
+
+def test_twins_and_block_first_layout():
+    rows = pd.read_parquet(PARQUET_PATH)
+    csv = pd.read_csv(
+        PARQUET_PATH.with_suffix(".csv"), dtype=str, keep_default_na=False
+    )
+    pd.testing.assert_frame_equal(rows.astype(str), csv, check_dtype=False)
+    assert rows.district_hi.ne("").all()
+    kannauj = rows[rows.source_pdf.str.endswith("167033.pdf")].iloc[0]
+    assert kannauj.old_sl_no == kannauj.new_sl_no == "1"
+    assert kannauj.old_block_hi == kannauj.new_block_hi != ""

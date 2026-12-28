@@ -3,14 +3,13 @@
 Extraordinary Gazette PDFs (Directorate of Panchayati Raj, 2020-2025).
 
 The UP Gazette PDFs embed crisp vector tables in legacy Kruti Dev 010 font.
-Uses the canonical, tested `local_elections.common.krutidev.to_unicode`
-converter from sibling `in-rolls/local_elections` for exact digital extraction
-with zero OCR across all 44 downloaded district/block reorganization Gazettes.
+Uses legacy_devanagari to decode printed text without OCR.
 """
 
 import os
 import re
 import sys
+from bisect import bisect_right
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
@@ -65,18 +64,91 @@ def extract_district_from_manifest(manifest_path: Path) -> dict[str, str]:
         if pm:
             out[str(r.pdf_filename)] = pm.group(1).strip()
             continue
-        sm = re.search(r"Subject:\s*([^\n]+?)\s+के\s+विकास\s+खण्ड", desc)
+        sm = re.search(r"Subject:\s*(?:जनपद\s+)?([^\n]+?)\s+क[ीे]\s+विकास\s+खण्ड", desc)
         if sm:
             out[str(r.pdf_filename)] = sm.group(1).strip()
     return out
 
 
-def is_header_row(row: list[str]) -> bool:
-    joined = " ".join(c or "" for c in row)
-    if re.search(r"iwoZ dh fLFkfr|la'kksf/kr fLFkfr|fodkl|xzke iapk;r dk", joined):
-        return True
-    stripped = [re.sub(r"\s+", "", c or "") for c in row]
-    return stripped[:4] == ["1", "2", "3", "4"]
+def aligned_rows(table, filename, previous):
+    """Use the printed column bands, independent of extra PDF ruling lines."""
+    rows = list(zip(table.extract(), table.rows))
+    if not rows or len(rows[0][0]) < 6:
+        return [], previous
+    for i, (texts, row) in enumerate(rows[:8]):
+        digits = [v for v in texts if v]
+        if digits not in [
+            list(s) for s in ("12341234", "12345678", "123451234", "123456789")
+        ]:
+            continue
+        bands = [box[0] for v, box in zip(texts, row.cells) if v]
+        order = list(range(8))
+        if len(bands) == 9:
+            # Omit the old Nyaya Panchayat column. In one order both
+            # halves print the block before the serial (page 2 headings).
+            order = (
+                [2, 0, 3, 4, 6, 5, 7, 8]
+                if filename.endswith("167033.pdf")
+                else [0, 1, 3, 4, 5, 6, 7, 8]
+            )
+        start = i + 1
+        rows = rows[start:]
+        break
+    else:
+        if filename.endswith("400920.pdf"):
+            # The Jalaun headings are outlines, with eight ruled cells.
+            bands = [b[0] for b in rows[1][1].cells if b]
+            order = list(range(8))
+            rows = rows[3:]
+        elif filename.endswith("493897.pdf") and previous:
+            # Continuation pages repeat the grid without the numbering.
+            bands, order = previous
+        else:
+            raise ValueError(f"Unknown table header in {filename}")
+    if len(bands) != max(order) + 1:
+        raise ValueError(f"Unexpected grid in {filename}")
+
+    result = []
+    for texts, row in rows:
+        parts = [[] for _ in bands]
+        for text, box in zip(texts, row.cells):
+            if not text:
+                continue
+            # Use the left edge for merged cells. Narrow border strips
+            # can split a word, so assign them by their midpoint.
+            x = min(box[0] + 7, (box[0] + box[2]) / 2)
+            col = max(0, bisect_right(bands, x) - 1)
+            # Village item numbers have their own narrow, unlabeled
+            # ruling immediately before the village text (Hathras p. 2).
+            if col in (order[2], order[6]) and text.isdigit():
+                col += 1
+            if not parts[col] or text != parts[col][-1] or text.isdigit():
+                parts[col].append(text)
+        fields = [" ".join(parts[j]).strip() for j in order]
+        for offset in (0, 4):
+            end = offset + 3
+            serial, block, gp = fields[offset:end]
+            # A notification spanning the entire half-table can begin
+            # in the serial or block column. Never carry that as a block.
+            if not serial.replace(" ", "").isdigit() and serial:
+                gp, serial = (serial + " " + gp).strip(), ""
+            if len(block) > 35:
+                gp, block = (block + " " + gp).strip(), ""
+            if block in ("]]", "&", "-"):
+                block = ""
+            fields[offset:end] = [serial, block, gp]
+        if not any(fields):
+            continue
+        if (
+            not any(fields[:6])
+            and result
+            and "vf/klwpuk" in result[-1][6]
+            and not fields[7]
+        ):
+            result[-1][6] += " " + fields[6]
+        else:
+            result.append(fields)
+    return result, (bands, order)
 
 
 def parse_pdf(pdf_path: Path, dist_hi: str) -> list[dict]:
@@ -86,18 +158,13 @@ def parse_pdf(pdf_path: Path, dist_hi: str) -> list[dict]:
     cur_old_blk = ""
     cur_new_blk = ""
 
+    layout = None
     with pdfplumber.open(pdf_path) as pdf:
         for p_idx, pg in enumerate(pdf.pages):
-            for tbl in pg.extract_tables() or []:
-                for raw_row in tbl:
-                    if not raw_row or len(raw_row) < 6:
-                        continue
-                    row = [(c or "").strip() for c in raw_row]
-                    if is_header_row(row):
-                        continue
-                    while len(row) < 8:
-                        row.append("")
-                    c1, c2, c3, c4, c5, c6, c7, c8 = row[:8]
+            for tbl in pg.find_tables():
+                rows, layout = aligned_rows(tbl, pdf_path.name, layout)
+                for row in rows:
+                    c1, c2, c3, c4, c5, c6, c7, c8 = row
                     if not any((c2, c3, c4, c6, c7, c8)):
                         continue
                     old_blk = decode_krutidev(c2) if c2 else cur_old_blk
@@ -107,9 +174,11 @@ def parse_pdf(pdf_path: Path, dist_hi: str) -> list[dict]:
                     if c6:
                         cur_new_blk = new_blk
                     new_gp = decode_krutidev(c7)
-                    is_urb = any(
-                        k in new_gp for k in ("नगर पंचायत", "नगर पालिका", "नगर निगम", "सम्मिलित")
+                    villages = decode_krutidev(c8)
+                    note = " ".join(
+                        (decode_krutidev(c3), decode_krutidev(c4), new_gp, villages)
                     )
+                    urban = bool(re.search(r"नगर\s*(?:पंचायत|पालिका|निगम|परिषद)", note))
                     records.append(
                         {
                             "source_pdf": pdf_path.name,
@@ -123,8 +192,8 @@ def parse_pdf(pdf_path: Path, dist_hi: str) -> list[dict]:
                             "new_sl_no": re.sub(r"[^0-9]", "", c5),
                             "new_block_hi": new_blk,
                             "new_gp_name_hi": new_gp,
-                            "new_villages_hi": decode_krutidev(c8),
-                            "is_urbanized_note": is_urb,
+                            "new_villages_hi": villages,
+                            "is_urbanized_note": urban,
                         }
                     )
     return records
@@ -140,12 +209,18 @@ def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     dist_map = extract_district_from_manifest(RAW_DIR / "acquisition_manifest.csv")
     pdfs = sorted(RAW_DIR.glob("*.pdf"))
+    manifest = pd.read_csv(RAW_DIR / "acquisition_manifest.csv")
+    if not pdfs or {p.name for p in pdfs} != set(manifest.pdf_filename):
+        raise ValueError("PDF inventory differs from acquisition manifest")
     all_rows: list[dict] = []
     pdfs_with_rows = 0
     workers = min(8, os.cpu_count() or 4)
     results: dict[str, list[dict]] = {}
     with ProcessPoolExecutor(max_workers=workers) as ex:
-        futs = {ex.submit(_parse_worker, (str(p), dist_map.get(p.name, ""))): p.name for p in pdfs}
+        futs = {
+            ex.submit(_parse_worker, (str(p), dist_map.get(p.name, ""))): p.name
+            for p in pdfs
+        }
         for fut in as_completed(futs):
             name, recs = fut.result()
             results[name] = recs
@@ -159,12 +234,13 @@ def main() -> None:
     df.to_csv(OUT_CSV, index=False)
     df.to_parquet(OUT_PARQUET, index=False)
     print(
-        f"Parsed {len(df):,} UP GP reorganization rows from {pdfs_with_rows}/{len(pdfs)} PDFs "
-        f"across {df['district_hi'].replace('', pd.NA).nunique()} districts -> {OUT_PARQUET}",
+        f"Parsed {len(df):,} rows from {pdfs_with_rows}/{len(pdfs)} PDFs "
+        f"across {df['district_hi'].replace('', pd.NA).nunique()} district labels"
+        f" -> {OUT_PARQUET}",
         flush=True,
     )
     if not df.empty:
-        print(f"Urbanization/merger note rows: {df['is_urbanized_note'].sum():,}")
+        print(f"Municipal mentions: {df['is_urbanized_note'].sum():,}")
         print("\nSample rows:")
         print(
             df[
