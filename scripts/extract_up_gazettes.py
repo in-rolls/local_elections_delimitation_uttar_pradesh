@@ -109,21 +109,44 @@ def aligned_rows(table, filename, previous):
         raise ValueError(f"Unexpected grid in {filename}")
 
     result = []
+    # Some PDFs draw both a spanning box and smaller boxes inside it.
+    # The outer cell already contains every glyph of the inner cells.
+    boxes = [b for _, row in rows for b in row.cells if b]
+    nested = {
+        box
+        for box in boxes
+        if any(
+            other != box
+            and other[0] <= box[0]
+            and other[1] <= box[1]
+            and other[2] >= box[2]
+            and other[3] >= box[3]
+            for other in boxes
+        )
+    }
     for texts, row in rows:
+        # In Aligarh the entire grid shifts by up to nine points under
+        # the heading. Follow the actual rules when every band agrees.
+        starts = [box[0] for box in row.cells if box]
+        aligned = len(starts) == len(bands) and all(
+            abs(x - y) < 12 for x, y in zip(starts, bands)
+        )
+        boundaries = starts if aligned else bands
         parts = [[] for _ in bands]
         for text, box in zip(texts, row.cells):
-            if not text:
+            if not text or box in nested:
                 continue
             # Use the left edge for merged cells. Narrow border strips
             # can split a word, so assign them by their midpoint.
             x = min(box[0] + 7, (box[0] + box[2]) / 2)
-            col = max(0, bisect_right(bands, x) - 1)
+            col = max(0, bisect_right(boundaries, x) - 1)
             # Village item numbers have their own narrow, unlabeled
             # ruling immediately before the village text (Hathras p. 2).
-            if col in (order[2], order[6]) and text.isdigit():
+            if col in (order[2], order[6]) and (
+                text.isdigit() or (parts[col + 1] and parts[col + 1][0].isdigit())
+            ):
                 col += 1
-            if not parts[col] or text != parts[col][-1] or text.isdigit():
-                parts[col].append(text)
+            parts[col].append(text)
         fields = [" ".join(parts[j]).strip() for j in order]
         for offset in (0, 4):
             end = offset + 3
@@ -137,12 +160,21 @@ def aligned_rows(table, filename, previous):
             if block in ("]]", "&", "-"):
                 block = ""
             fields[offset:end] = [serial, block, gp]
+        # A missing horizontal rule can pack two council names into
+        # one cell. Require two serials and a repeated block on two lines.
+        if result and fields[0] and not any(fields[1:3]) and result[-1][0]:
+            blocks = result[-1][1].splitlines()
+            names = result[-1][2].splitlines()
+            if len(blocks) == len(names) == 2 and blocks[0] == blocks[1]:
+                result[-1][1:3] = [blocks[0], names[0]]
+                fields[1:3] = [blocks[1], names[1]]
         if not any(fields):
             continue
         if (
             not any(fields[:6])
             and result
             and "vf/klwpuk" in result[-1][6]
+            and "vf/klwpuk" not in fields[6]
             and not fields[7]
         ):
             result[-1][6] += " " + fields[6]

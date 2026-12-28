@@ -17,7 +17,7 @@ revenue-village lists and municipal urbanization transfers, archived on
 ## Reading the tables
 
 The two sides of a printed row need not describe the same council. The
-14,411 rows from 43 PDFs include continuations, village lists and merged
+14,397 rows from 43 PDFs include continuations, village lists and merged
 notes. The remaining notice is a cancellation without a comparison table.
 The manifest covers 2020 and 2025. District labels include English and
 Hindi variants. Neither row counts nor distinct labels measure coverage.
